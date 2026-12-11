@@ -330,8 +330,8 @@ function toISOLocalDateString(date) {
 }
 
 /**
- * Format date string to DD/MM/YYYY.
- * @param {string} dateString - ISO date string (YYYY-MM-DD)
+ * Format an AD ISO date using the globally selected AD or BS display mode.
+ * @param {string} dateString - Canonical AD ISO date string (YYYY-MM-DD)
  * @returns {string} Formatted date or '-'
  */
 function formatDate(dateString) {
@@ -340,6 +340,12 @@ function formatDate(dateString) {
     try {
         const date = parseLocalDate(dateString);
         if (!date) return '-';
+
+        // The calendar module keeps the stored value in AD, while formatting
+        // every app date according to the user's selected AD/BS preference.
+        if (typeof formatDateForCalendar === 'function') {
+            return formatDateForCalendar(date);
+        }
 
         const dd   = String(date.getDate()).padStart(2, '0');
         const mm   = String(date.getMonth() + 1).padStart(2, '0');
@@ -352,7 +358,20 @@ function formatDate(dateString) {
 }
 
 /**
- * Add business days to a date (skipping weekends and optional holidays).
+ * Format a timestamp using the selected date calendar and the user's local time.
+ * @param {string|Date} value - Timestamp or date
+ * @returns {string}
+ */
+function formatDateTime(value) {
+    if (!value) return '-';
+    const date = value instanceof Date ? value : new Date(value);
+    if (isNaN(date.getTime())) return formatDate(value);
+    const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    return `${formatDate(date)} ${time}`;
+}
+
+/**
+ * Add business days to a date (skipping Nepal's Saturday weekly holiday and optional holidays).
  * @param {Date} baseDate
  * @param {number} offset
  * @param {Array<string>} [holidays] - Array of YYYY-MM-DD strings
@@ -369,7 +388,8 @@ function addBusinessDays(baseDate, offset, holidays = []) {
         date.setDate(date.getDate() + increment);
         const day = date.getDay();
         const formatted = toISOLocalDateString(date);
-        if (day === 0 || day === 6 || holidaySet.has(formatted)) {
+        // Nepal's regular weekly holiday is Saturday; Sunday-Friday are working days.
+        if (day === 6 || holidaySet.has(formatted)) {
             continue;
         }
         remainingDays -= 1;

@@ -28,6 +28,25 @@
    - Navigate to your URL
    - Works on any device with browser
 
+## 🇳🇵 Nepal calendar and local conventions
+
+- Use the **AD / BS** switch in the top bar to change date entry, custom calendar pickers, tables, dashboard dates and reports between Gregorian and Bikram Sambat.
+- BS dates are converted to Gregorian ISO dates before saving, so existing records and backups remain compatible. The calendar is available offline and accepts Nepali numerals when enabled in **Settings → Display Settings**.
+- The supplied month-length data covers **2000–2199 BS**. Years through 2083 are attested in the dataset; 2084 and later are projections, with 2100–2199 an explicitly indicative extrapolation. Confirm projected dates before relying on them for banking or legal deadlines.
+- The dashboard summarizes maturities for Nepal's **Shrawan–Ashadh fiscal year**. Business-day calculations treat Saturday as Nepal's weekly holiday (Sunday–Friday are workdays); optional holiday dates can still be supplied to the calculation helper.
+- For converter tests, run `node --test tests/nepali-calendar.test.js` from the project folder.
+
+## 🧠 Smart FD entry and payout estimates
+
+- **Paste an SMS or receipt:** paste text in the FD form and choose **Extract for review**. The offline parser looks for a known bank, NPR amounts (including lakh/crore and Nepali numerals), rate, tenure, and labeled BS/AD dates. It only fills fields; review them before saving.
+- **Remembered holder details:** selecting an account holder shows the latest FD details. Choose **Use previous details** to copy bank, amount, rate and tenure; the new start date is not changed automatically.
+- **Save & Add Another:** the form resets only after the asynchronous save finishes and retains the selected holder and bank.
+- **Quick Add:** accepts custom BS/AD start dates and previews the maturity date using the selected calendar preference.
+- **Bulk Paste:** paste a header-based CSV/TSV table or separate messages, review/edit parsed rows, then save the selected valid rows. Likely duplicates are marked and require confirmation.
+- **Duplicate warnings:** records with the same holder, bank, amount and start date are flagged. They are not blocked; you can confirm that an identical FD is intentional.
+- **BS payout schedules:** the calculator can show monthly payouts at each BS month-end or quarterly payouts at Ashadh, Ashwin, Poush and Chaitra month-ends (never Gregorian quarter ends). Estimates use actual days / 365, simple accrual on original principal, and pay any final partial period at maturity. They do not compound unless interest is reinvested; bank rules and TDS can differ.
+- Smart-entry tests: `node --test tests/smart-entry.test.js tests/interest-schedule.test.js`.
+
 ## 🔧 Browser Requirements
 
 - ✅ Google Chrome 90+
@@ -99,5 +118,5 @@ No warranty provided.
 
 ---
 
-**Version:** 4.0  
-**Last Updated:** January 2025
+**Version:** 4.2
+**Last Updated:** December 2026

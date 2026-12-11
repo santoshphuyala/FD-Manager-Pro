@@ -83,6 +83,11 @@
                 </span>
                 <div class="d-flex align-items-center">
                     <span class="badge bg-light text-dark me-2" id="currentHolder">All Accounts</span>
+                    <span class="badge bg-light text-dark me-2 calendar-today-badge" id="calendarTodayDisplay" title="Today's date in the selected calendar">Today</span>
+                    <div class="btn-group btn-group-sm me-2" role="group" aria-label="Calendar system">
+                        <button type="button" class="btn btn-outline-light" id="calendarModeAD" onclick="setCalendarMode('AD', {toast:true})" aria-pressed="true" title="Show dates in the Gregorian calendar">AD</button>
+                        <button type="button" class="btn btn-outline-light" id="calendarModeBS" onclick="setCalendarMode('BS', {toast:true})" aria-pressed="false" title="Show dates in the Bikram Sambat calendar">BS</button>
+                    </div>
                     <span class="badge bg-success me-2" id="aiStatus" style="display:none;">
                         <i class="bi bi-robot"></i> AI Active
                     </span>
@@ -237,6 +242,24 @@
                         </div>
                     </div>
 
+                    <!-- Nepal fiscal-year maturity planning -->
+                    <div class="row mb-4">
+                        <div class="col-12">
+                            <div class="card border-start border-4 border-success shadow-sm" id="nepalFiscalYearCard">
+                                <div class="card-body d-flex flex-wrap align-items-center justify-content-between gap-2">
+                                    <div>
+                                        <div class="text-muted small"><i class="bi bi-calendar2-week me-1"></i>Nepal fiscal year (Shrawan–Ashadh)</div>
+                                        <strong id="nepalFiscalYearLabel">Loading BS fiscal year…</strong>
+                                        <small class="text-muted ms-2" id="nepalFiscalYearDates"></small>
+                                    </div>
+                                    <div class="text-md-end" id="nepalFiscalYearMaturities">
+                                        <span class="text-muted">Calculating upcoming maturities…</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Maturity Countdown Widget -->
                     <div class="row mb-4">
                         <div class="col-md-12">
@@ -312,9 +335,12 @@
             </div>
             <div class="col-md-6 text-end">
                 <!-- Quick Action Buttons -->
-                <div class="btn-group" role="group">
+                <div class="btn-group flex-wrap" role="group">
                     <button class="btn btn-sm btn-success" onclick="showQuickAddModal()">
                         <i class="bi bi-lightning-fill"></i> Quick Add
+                    </button>
+                    <button class="btn btn-sm btn-outline-success" onclick="showBulkPasteModal()">
+                        <i class="bi bi-clipboard-plus"></i> Bulk Paste
                     </button>
                     <button class="btn btn-sm btn-primary" onclick="duplicateLastFD()">
                         <i class="bi bi-files"></i> Duplicate Last
@@ -346,6 +372,16 @@
             </div>
             <div class="card-body">
                 <form id="fdForm" onsubmit="saveFD(event)" novalidate>
+                    <div class="form-section bg-light border rounded p-3 mb-3">
+                        <h6 class="text-primary"><i class="bi bi-clipboard-data"></i> Paste bank SMS or receipt</h6>
+                        <p class="small text-muted mb-2">Paste text from a bank message or receipt. Detected details are placed in the form for you to check; nothing is saved automatically.</p>
+                        <textarea class="form-control mb-2" id="fdPasteText" rows="3" placeholder="Example: Nabil Bank FD deposit NPR 5 lakh at 9.5% for 1 year, start date 2083-01-01 BS"></textarea>
+                        <div class="d-flex gap-2 flex-wrap">
+                            <button type="button" class="btn btn-sm btn-outline-primary" onclick="extractAndReviewFDText()"><i class="bi bi-magic"></i> Extract for review</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('fdPasteText').value=''; document.getElementById('fdPasteReview').textContent='';">Clear paste</button>
+                        </div>
+                        <div id="fdPasteReview" class="small mt-2" aria-live="polite"></div>
+                    </div>
                     
                     <!-- Section 1: Basic Information -->
                     <div class="form-section">
@@ -362,6 +398,10 @@
                                     <button class="btn btn-outline-secondary" type="button" onclick="quickAddHolder()" title="Add New Holder">
                                         <i class="bi bi-plus-lg"></i>
                                     </button>
+                                </div>
+                                <div id="holderPreviousDetails" class="small mt-2" style="display:none;">
+                                    <span id="holderPreviousSummary" class="text-muted"></span>
+                                    <button class="btn btn-sm btn-link p-0 ms-1" type="button" onclick="usePreviousFDDetails()">Use previous details</button>
                                 </div>
                             </div>
                             <div class="col-md-6 mb-3">
@@ -388,10 +428,10 @@
                         <div class="row">
                             <div class="col-md-4 mb-3">
                                 <label class="form-label">Amount (NRs) *</label>
-                                <input type="number" class="form-control form-control-lg" id="fdAmount" 
-                                       min="1000" step="1000" required 
-                                       oninput="updateInterestPreview(); validateAmount(); saveDraft()"
-                                       placeholder="e.g., 100000" name="amount">
+                                <input type="text" inputmode="decimal" class="form-control form-control-lg" id="fdAmount"
+                                       required oninput="updateInterestPreview(); validateAmount(); saveDraft()"
+                                       placeholder="e.g., 100000, 5 lakh, १.५ करोड" name="amount" autocomplete="off">
+                                <small class="text-info d-block" id="fdAmountInterpretation" aria-live="polite"></small>
                                 <small class="text-muted" id="amountInWords"></small>
                             </div>
                             <div class="col-md-4 mb-3">
@@ -721,7 +761,8 @@
                     </div>
                     <div class="mb-3">
                         <label class="form-label">Amount (NRs) *</label>
-                        <input type="number" class="form-control" id="quickAmount" required min="1000" name="amount">
+                        <input type="text" inputmode="decimal" class="form-control" id="quickAmount" required name="amount" placeholder="e.g., 5 lakh or ५ लाख" oninput="updateQuickAmountInterpretation()" autocomplete="off">
+                        <small class="text-info" id="quickAmountInterpretation" aria-live="polite"></small>
                     </div>
                     <div class="mb-3">
                         <label class="form-label">Rate (%) *</label>
@@ -730,17 +771,64 @@
                     <div class="mb-3">
                         <label class="form-label">Duration *</label>
                         <div class="input-group">
-                            <input type="number" class="form-control" id="quickDuration" required name="duration">
-                            <select class="form-select" id="quickUnit" style="max-width: 120px;">
+                            <input type="number" class="form-control" id="quickDuration" required min="1" max="999" name="duration" oninput="updateQuickMaturityPreview()">
+                            <select class="form-select" id="quickUnit" style="max-width: 120px;" onchange="updateQuickMaturityPreview()">
                                 <option value="Months">Months</option>
                                 <option value="Years">Years</option>
+                                <option value="Days">Days</option>
                             </select>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="col-sm-6 mb-3">
+                            <label class="form-label" for="quickStartDate">Start Date *</label>
+                            <input type="date" class="form-control" id="quickStartDate" required onchange="updateQuickMaturityPreview()">
+                        </div>
+                        <div class="col-sm-6 mb-3">
+                            <label class="form-label">Maturity Preview</label>
+                            <div class="form-control bg-light" id="quickMaturityPreview" aria-live="polite">-</div>
+                            <small class="text-muted">Calendar follows your BS/AD preference.</small>
                         </div>
                     </div>
                     <button type="submit" class="btn btn-success w-100">
                         <i class="bi bi-check-circle"></i> Quick Save
                     </button>
                 </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Bulk Paste and Review Modal -->
+<div class="modal fade" id="bulkPasteModal" tabindex="-1" aria-labelledby="bulkPasteTitle" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title" id="bulkPasteTitle"><i class="bi bi-clipboard-plus"></i> Bulk Paste FDs</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <label for="bulkDefaultHolder" class="form-label">Default account holder</label>
+                <select class="form-select mb-3" id="bulkDefaultHolder">
+                    <option value="">Choose if holder is not included in the pasted text</option>
+                </select>
+                <label for="bulkPasteInput" class="form-label">Paste one FD message per blank-line-separated block, or a table</label>
+                <textarea class="form-control" id="bulkPasteInput" rows="6" placeholder="Table example (tab-separated):
+Holder | Bank | Amount | Rate | Tenure | Start Date
+Sita | Nabil Bank | 5 lakh | 9.5% | 1 year | 2083-01-01 BS"></textarea>
+                <div class="form-text mb-3">A header row is recommended for CSV/TSV. You can also paste one FD per line as a pipe-separated row: Holder | Bank | Amount | Rate | Tenure | Start Date. All parsed rows remain editable before saving.</div>
+                <button type="button" class="btn btn-outline-primary mb-3" onclick="parseBulkPasteForReview()"><i class="bi bi-search"></i> Parse and review rows</button>
+                <div id="bulkPasteStatus" class="small mb-2" aria-live="polite"></div>
+                <div id="bulkReviewWrap" class="table-responsive" style="display:none;">
+                    <table class="table table-sm table-bordered align-middle bulk-review-table">
+                        <thead class="table-light"><tr><th>Save</th><th>Holder</th><th>Bank</th><th>Amount (NPR)</th><th>Rate %</th><th>Duration</th><th>Start (BS/AD)</th><th>Maturity preview</th><th>Review</th></tr></thead>
+                        <tbody id="bulkReviewTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-success" id="bulkSaveButton" onclick="saveBulkFDs()" style="display:none;"><i class="bi bi-save"></i> Save selected valid rows</button>
             </div>
         </div>
     </div>
@@ -1095,6 +1183,11 @@
                                     </select>
                                 </div>
                             </div>
+                            <div class="mb-3" id="calcTermStartDateWrap">
+                                <label class="form-label" for="calcTermStartDate">FD Start Date (whole-term schedule)</label>
+                                <input type="date" class="form-control" id="calcTermStartDate">
+                                <small class="text-muted">Used for BS month-end payout dates in Manual mode.</small>
+                            </div>
                             <div class="mb-3">
                                 <div class="form-check">
                                     <input class="form-check-input" type="checkbox" id="calcManualDateRange" onchange="toggleManualDateRange()">
@@ -1119,14 +1212,21 @@
 
                         <!-- Common Fields -->
                         <div class="mb-3">
-                            <label class="form-label">Compounding Frequency</label>
-                            <select class="form-select" id="calcFrequency">
-                                <option value="4" selected>Quarterly (4 times/year)</option>
-                                <option value="12">Monthly (12 times/year)</option>
-                                <option value="1">Annually (1 time/year)</option>
-                                <option value="365">Daily (365 times/year)</option>
-                                <option value="0">At Maturity (Simple)</option>
+                            <label class="form-label">Interest method / payout schedule</label>
+                            <select class="form-select" id="calcFrequency" onchange="toggleBSPayoutOptions()">
+                                <optgroup label="Standard compounding estimate">
+                                    <option value="4" selected>Quarterly compounding (4 times/year)</option>
+                                    <option value="12">Monthly compounding (12 times/year)</option>
+                                    <option value="1">Annual compounding</option>
+                                    <option value="365">Daily compounding</option>
+                                    <option value="0">Simple interest at maturity</option>
+                                </optgroup>
+                                <optgroup label="BS payout schedule (not Gregorian quarters)">
+                                    <option value="bs-monthly">Monthly payout at each BS month-end</option>
+                                    <option value="bs-quarterly">Quarterly payout at Ashadh, Ashwin, Poush, Chaitra ends</option>
+                                </optgroup>
                             </select>
+                            <div class="form-text">BS payout schedules use actual days/365 on the original principal. Interest is not compounded unless reinvested; any final partial period is settled at maturity.</div>
                         </div>
 
                         <button type="button" class="btn btn-primary w-100" onclick="(async () => await performCalculation())()">
@@ -1177,7 +1277,7 @@
                                         <td class="text-end" id="resultDuration">-</td>
                                     </tr>
                                     <tr>
-                                        <td><strong>Compounding:</strong></td>
+                                        <td><strong id="resultFrequencyLabel">Compounding:</strong></td>
                                         <td class="text-end" id="resultFrequency">-</td>
                                     </tr>
                                 </table>
@@ -1189,22 +1289,32 @@
                                     <td class="text-end"><strong id="resultSimple">-</strong></td>
                                 </tr>
                                 <tr class="table-success">
-                                    <th>Compound Interest:</th>
+                                    <th id="resultCompoundLabel">Compound Interest:</th>
                                     <td class="text-end"><strong id="resultCompound">-</strong></td>
                                 </tr>
                                 <tr class="table-warning">
-                                    <th>Total Maturity Amount:</th>
+                                    <th id="resultMaturityLabel">Total Maturity Amount:</th>
                                     <td class="text-end"><h5 class="mb-0"><strong id="resultMaturity">-</strong></h5></td>
                                 </tr>
                                 <tr class="table-light">
-                                    <th>Difference (Compound - Simple):</th>
+                                    <th id="resultDifferenceLabel">Difference (Compound - Simple):</th>
                                     <td class="text-end"><span id="resultDifference" class="text-success">-</span></td>
                                 </tr>
                             </table>
 
+                            <div id="bsPayoutScheduleWrap" class="border rounded p-3 mb-3" style="display:none;">
+                                <h6 class="mb-2"><i class="bi bi-calendar3"></i> Whole-period BS payout schedule</h6>
+                                <div id="bsPayoutScheduleNote" class="alert alert-info small py-2 mb-2"></div>
+                                <div class="table-responsive" style="max-height:360px;overflow:auto;">
+                                    <table class="table table-sm table-striped table-bordered mb-0">
+                                        <thead class="table-light"><tr><th>Payout boundary</th><th>Days</th><th>Interest payout</th><th>Cumulative interest</th></tr></thead>
+                                        <tbody id="bsPayoutScheduleBody"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+
                             <div class="alert alert-secondary small">
-                                <strong>Note:</strong> Actual returns may vary based on bank policies, 
-                                early withdrawal penalties, and tax deductions (TDS @ 5-15%).
+                                <strong>Note:</strong> Estimates exclude bank-specific day-count rules, early-withdrawal penalties and tax deductions. Confirm the payout convention and TDS with your bank.
                             </div>
 
                             <div class="btn-group w-100" role="group">
@@ -1730,6 +1840,23 @@
                     </div>
                     <div class="card-body">
                         <div class="mb-3">
+                            <label class="form-label" for="calendarModeSetting">Calendar system</label>
+                            <select class="form-select" id="calendarModeSetting" onchange="setCalendarMode(this.value)">
+                                <option value="AD">AD — Gregorian</option>
+                                <option value="BS">BS — Bikram Sambat</option>
+                            </select>
+                            <small class="text-muted">Applies to date entry, pickers, tables and reports. Dates are stored safely as AD.</small>
+                        </div>
+                        <div class="mb-3">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="nepaliNumeralsSetting" onchange="setNepaliNumerals(this.checked)">
+                                <label class="form-check-label" for="nepaliNumeralsSetting">Use Nepali numerals in dates</label>
+                            </div>
+                        </div>
+                        <div class="alert alert-warning py-2 small" role="note">
+                            BS month lengths are attested through 2083. Later years in the supplied calendar are projections; dates from 2100 BS onward are indicative extrapolations. Verify projected dates before using them for banking or legal deadlines.
+                        </div>
+                        <div class="mb-3">
                             <label class="form-label">Currency Symbol</label>
                             <select class="form-select" id="currencySymbol" onchange="saveSettings()">
                                 <option value="NRs" selected>NRs (Nepali Rupees)</option>
@@ -1806,10 +1933,15 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <!-- App scripts -->
     <script src="js/utils.js"></script>
+    <script src="js/bs-calendar-data.js"></script>
+    <script src="js/nepali-calendar.js"></script>
+    <script src="js/smart-entry.js"></script>
+    <script src="js/interest-schedule.js"></script>
     <script src="js/ocr-enhanced.js"></script>
     <script src="js/dataManager.js"></script>
     <script src="js/ai-features.js"></script>
     <script src="js/combined.js"></script>
+    <script src="js/entry-workflows.js"></script>
     <script>
         // Suppress known benign console errors from browser extensions & PDF.js worker
         (function() {
