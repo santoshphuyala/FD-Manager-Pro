@@ -1,10 +1,15 @@
-const CACHE_NAME = 'fd-manager-pro-cache-v1';
+const CACHE_NAME = 'fd-manager-pro-cache-v3';
 // Add all the files you want to cache for offline use
 const URLS_TO_CACHE = [
   '/',
   'index.html',
   'css/styles.css',
   'js/utils.js',
+  'js/bs-calendar-data.js',
+  'js/nepali-calendar.js',
+  'js/smart-entry.js',
+  'js/interest-schedule.js',
+  'js/entry-workflows.js',
   'js/ocr-enhanced.js',
   'js/dataManager.js',
   'js/ai-features.js',

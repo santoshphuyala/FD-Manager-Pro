@@ -57,12 +57,16 @@ document.addEventListener('DOMContentLoaded', async function() {
 // ===================================
 
 function loadSettings() {
-    // Load currency symbol from localStorage
-    const savedCurrency = localStorage.getItem('fd_currency_symbol');
-    if (savedCurrency) {
-        currencySymbol = savedCurrency;
+    try {
+        const settings = JSON.parse(localStorage.getItem('fd_settings') || '{}');
+        currencySymbol = settings.currencySymbol || localStorage.getItem('fd_currency_symbol') || 'NRs';
+        if (settings.darkMode) document.body.classList.add('dark-mode');
+        if (typeof applyCalendarPreferences === 'function') {
+            applyCalendarPreferences(settings.calendarMode || 'AD', settings.nepaliNumerals === true);
+        }
+    } catch (error) {
+        console.warn('Could not load application settings:', error);
     }
-    // Other settings can be loaded here
 }
 
 // ===================================
@@ -1049,13 +1053,13 @@ function filterRecords() {
 /**
  * Save FD record (handles both add and edit) with AI validation
  */
-async function saveFD(event) {
+async function saveFD(event, options = {}) {
     if (event) event.preventDefault();
     
     // Get form values
     const accountHolder = document.getElementById('fdAccountHolder')?.value;
     const bank = document.getElementById('fdBank')?.value;
-    const amount = parseFloat(document.getElementById('fdAmount')?.value);
+    const amount = FDSmartEntry.parseNPRAmount(document.getElementById('fdAmount')?.value);
     const duration = parseInt(document.getElementById('fdDuration')?.value);
     const durationUnit = document.getElementById('fdDurationUnit')?.value || 'Months';
     const rate = parseFloat(document.getElementById('fdRate')?.value);
@@ -1067,32 +1071,38 @@ async function saveFD(event) {
     // Traditional validation first
     if (!isValidAccountHolder(accountHolder)) {
         showToast('Please select a valid account holder', 'error');
-        return;
+        return false;
     }
     
     if (!isValidBank(bank)) {
         showToast('Please enter a valid bank name', 'error');
-        return;
+        return false;
     }
     
     if (!isValidAmount(amount)) {
         showToast('Please enter a valid amount (greater than 0)', 'error');
-        return;
+        return false;
     }
     
     if (!isValidDuration(duration)) {
         showToast('Please enter a valid duration (1-999)', 'error');
-        return;
+        return false;
     }
     
     if (!isValidRate(rate)) {
         showToast('Please enter a valid interest rate (0-100)', 'error');
-        return;
+        return false;
     }
     
     if (!isValidDate(startDate)) {
         showToast('Please enter a valid start date', 'error');
-        return;
+        return false;
+    }
+
+    // A duplicate is only a warning: users may legitimately hold identical FDs.
+    const duplicateMatches = await findLikelyDuplicates({ accountHolder, bank, amount, startDate }, currentEditId);
+    if (duplicateMatches.length && !confirmLikelyDuplicate({ accountHolder, bank, amount, startDate }, duplicateMatches)) {
+        return false;
     }
     
     // AI-powered validation and insights
@@ -1109,7 +1119,7 @@ async function saveFD(event) {
             if (aiValidation.warnings.length > 0) {
                 const warningMessage = aiValidation.warnings.join('\n• ');
                 const proceed = confirm(`⚠️ AI Validation Warnings:\n• ${warningMessage}\n\nProceed anyway?`);
-                if (!proceed) return;
+                if (!proceed) return false;
             }
             
             if (aiValidation.suggestions.length > 0) {
@@ -1207,8 +1217,9 @@ async function saveFD(event) {
                 await saveData('fd_matured_records', maturedRecords);
                 await saveData('fd_records', activeRecords);
 
-                // Refresh matured view
-                loadMaturedFDRecords();
+                // Refresh the view after persistence. A rendering failure must not undo a saved record.
+                try { await loadMaturedFDRecords(); }
+                catch (refreshError) { console.warn('Matured FD view refresh failed:', refreshError); }
                 if (typeof switchTab === 'function') switchTab('matured');
             } else {
                 // Move to active group, remove from matured if needed
@@ -1223,23 +1234,40 @@ async function saveFD(event) {
                 await saveData('fd_records', activeRecords);
                 await saveData('fd_matured_records', maturedRecords);
 
-                // Refresh active view
-                loadFDRecords();
+                // Refresh the view after persistence. A rendering failure must not undo a saved record.
+                try { await loadFDRecords(); }
+                catch (refreshError) { console.warn('FD view refresh failed:', refreshError); }
                 if (typeof switchTab === 'function') switchTab('records');
             }
 
-            updateDashboard();
-            if (typeof updateAnalytics === 'function') await updateAnalytics();
-            if (typeof loadCertificates === 'function') loadCertificates();
+            const refreshTasks = [
+                ['dashboard', updateDashboard],
+                ...(typeof updateAnalytics === 'function' ? [['analytics', updateAnalytics]] : []),
+                ...(typeof loadCertificates === 'function' ? [['certificates', loadCertificates]] : [])
+            ];
+            for (const [name, refresh] of refreshTasks) {
+                try { await refresh(); }
+                catch (refreshError) { console.warn(`Post-save ${name} refresh failed:`, refreshError); }
+            }
             
-            showToast(currentEditId ? 'FD updated successfully ✓' : 'FD added successfully ✓', 'success');
+            const wasEditing = Boolean(currentEditId);
+            showToast(wasEditing ? 'FD updated successfully ✓' : 'FD added successfully ✓', 'success');
             
-            // Reset form
+            // Reset only after the persistence operations have completed.
             resetFDForm();
+            if (options.keepHolderAndBank) {
+                const holderInput = document.getElementById('fdAccountHolder');
+                const bankInput = document.getElementById('fdBank');
+                if (holderInput) holderInput.value = accountHolder;
+                if (bankInput) bankInput.value = bank;
+                if (typeof loadRecentFDForHolder === 'function') await loadRecentFDForHolder();
+            }
+            return true;
             
         } catch (error) {
             console.error('Save FD error:', error);
             showToast('Error saving FD. Please try again.', 'error');
+            return false;
         }
     };
     
@@ -1247,20 +1275,19 @@ async function saveFD(event) {
     if (certFile) {
         if (certFile.size > 5 * 1024 * 1024) {
             showToast('Certificate file size must be less than 5MB', 'error');
-            return;
+            return false;
         }
         
         showToast('Processing certificate...', 'info');
         
-        readFileAsBase64(certFile)
-            .then(data => {
-                completeSave(data);
-            })
-            .catch(error => {
-                console.error('Error reading certificate:', error);
-                showToast('Error uploading certificate. Saving without certificate.', 'warning');
-                completeSave(null);
-            });
+        try {
+            const data = await readFileAsBase64(certFile);
+            return await completeSave(data);
+        } catch (error) {
+            console.error('Error reading certificate:', error);
+            showToast('Error uploading certificate. Saving without certificate.', 'warning');
+            return await completeSave(null);
+        }
     } else {
         // Keep existing certificate if editing
         let existingCert = null;
@@ -1269,7 +1296,7 @@ async function saveFD(event) {
             const existing = records.find(r => r.id === currentEditId);
             existingCert = existing?.certificate || null;
         }
-        completeSave(existingCert);
+        return await completeSave(existingCert);
     }
 }
 
@@ -1309,7 +1336,7 @@ function resetFDForm() {
     // Set today's date
     const startDateInput = document.getElementById('fdStartDate');
     if (startDateInput) {
-        startDateInput.value = new Date().toISOString().split('T')[0];
+        startDateInput.value = toISOLocalDateString(new Date());
     }
     
     // Update interest preview
@@ -1331,20 +1358,22 @@ async function checkAndMoveMaturedFDs() {
         const records = (await getCachedData('records', 'fd_records')) || [];
         const maturedRecords = (await getCachedData('maturedRecords', 'fd_matured_records')) || [];
         const today = new Date();
+        today.setHours(0, 0, 0, 0);
         
         const recordsToMove = [];
         const remainingRecords = [];
         
         for (const record of records) {
-            const maturityDate = new Date(record.maturityDate);
-            if (maturityDate <= today) {
+            const maturityDate = parseLocalDate(record.maturityDate);
+            if (maturityDate) maturityDate.setHours(0, 0, 0, 0);
+            if (maturityDate && maturityDate <= today) {
                 // FIX: Spread into a new object instead of mutating the cached record
                 // in-place. Direct mutation changes the object that _cache.records holds,
                 // so other code reading the cache sees the 'Matured' status before the
                 // record has actually been saved/moved — causing phantom state bugs.
                 recordsToMove.push({
                     ...record,
-                    maturedDate: today.toISOString().split('T')[0],
+                    maturedDate: toISOLocalDateString(today),
                     status: 'Matured'
                 });
             } else {
@@ -1848,7 +1877,7 @@ async function exportMaturedToExcel() {
         const url = URL.createObjectURL(blob);
         
         link.setAttribute('href', url);
-        link.setAttribute('download', `matured_fd_records_${new Date().toISOString().split('T')[0]}.csv`);
+        link.setAttribute('download', `matured_fd_records_${toISOLocalDateString(new Date())}.csv`);
         link.style.visibility = 'hidden';
         
         document.body.appendChild(link);
@@ -2563,7 +2592,7 @@ function refreshNotifications() {
     }
     
     tbody.innerHTML = notifications.map(notification => {
-        const time = new Date(notification.timestamp).toLocaleString();
+        const time = formatDateTime(notification.timestamp);
         const priorityClass = notification.priority > 80 ? 'danger' : notification.priority > 60 ? 'warning' : 'info';
         const statusClass = notification.read ? 'secondary' : 'primary';
         const statusText = notification.read ? 'Read' : 'New';
@@ -2631,7 +2660,7 @@ function viewNotificationDetails(notificationId) {
         }
         
         // Show details modal
-        alert(`Notification Details:\n\nType: ${notification.type}\nMessage: ${notification.message}\nPriority: ${notification.priority}\nTime: ${new Date(notification.timestamp).toLocaleString()}`);
+        alert(`Notification Details:\n\nType: ${notification.type}\nMessage: ${notification.message}\nPriority: ${notification.priority}\nTime: ${formatDateTime(notification.timestamp)}`);
         
         refreshNotifications();
     }
@@ -2886,6 +2915,14 @@ function displayOCRResults(data, accountHolder) {
     }
 }
 
+function refreshOCRDateDisplay() {
+    if (!ocrExtractedData) return;
+    const start = document.getElementById('ocrStartDate');
+    const maturity = document.getElementById('ocrMaturityDate');
+    if (start && ocrExtractedData.startDate) start.textContent = formatDate(ocrExtractedData.startDate);
+    if (maturity && ocrExtractedData.maturityDate) maturity.textContent = formatDate(ocrExtractedData.maturityDate);
+}
+
 async function confirmOCRData() {
     if (!ocrExtractedData) {
         showToast('No data to save', 'error');
@@ -2913,7 +2950,7 @@ async function confirmOCRData() {
         duration: ocrExtractedData.duration || 12,
         durationUnit: ocrExtractedData.unit || 'Months',
         rate: ocrExtractedData.rate,
-        startDate: ocrExtractedData.startDate || new Date().toISOString().split('T')[0],
+        startDate: ocrExtractedData.startDate || toISOLocalDateString(new Date()),
         maturityDate: ocrExtractedData.maturityDate || '',
         certificateStatus: 'Obtained',
         notes: 'Added via OCR',
@@ -3116,9 +3153,53 @@ async function updateDashboard() {
     document.getElementById('activeFDs').textContent = activeFDs;
     document.getElementById('expiringSoon').textContent = expiringSoon;
     
+    updateNepalFiscalYearSummary(records);
     updateUpcomingMaturities(records);
     updateMaturityCountdown(records);
     updatePortfolioChart(records);
+}
+
+function updateNepalFiscalYearSummary(records) {
+    const label = document.getElementById('nepalFiscalYearLabel');
+    const dates = document.getElementById('nepalFiscalYearDates');
+    const summary = document.getElementById('nepalFiscalYearMaturities');
+    if (!label || !dates || !summary) return;
+
+    const today = toISOLocalDateString(new Date());
+    const fiscalYear = typeof getNepaliFiscalYear === 'function'
+        ? getNepaliFiscalYear(today)
+        : null;
+    if (!fiscalYear) {
+        label.textContent = 'Nepal BS fiscal year unavailable';
+        dates.textContent = '';
+        summary.innerHTML = '<span class="text-muted">The selected date is outside the supported BS calendar range.</span>';
+        return;
+    }
+
+    const endYearTier = typeof BSCalendar !== 'undefined'
+        ? BSCalendar.getYearTier(fiscalYear.endYear)
+        : null;
+    const projectedBoundary = Boolean(endYearTier && endYearTier !== 'attested');
+    label.textContent = `Nepal FY ${fiscalYear.label}${projectedBoundary ? ' · projected boundary' : ''}`;
+    dates.textContent = `${formatDate(fiscalYear.startDate)} – ${formatDate(fiscalYear.endDate)}`;
+    dates.classList.toggle('calendar-projection-note', projectedBoundary);
+    dates.title = projectedBoundary && typeof BSCalendar !== 'undefined'
+        ? BSCalendar.getTierNotice(fiscalYear.endYear)
+        : '';
+    const upcoming = (records || []).filter(record => {
+        const rawMaturityDate = record.maturityDate || calculateMaturityDate(
+            record.startDate, record.duration, record.durationUnit
+        );
+        const maturityDate = String(rawMaturityDate || '').slice(0, 10);
+        return maturityDate && maturityDate >= today &&
+            maturityDate >= fiscalYear.startDate && maturityDate <= fiscalYear.endDate;
+    });
+    const principal = sumBy(upcoming, 'amount');
+    const interest = upcoming.reduce((total, record) => total + calculateInterestForRecord(record), 0);
+    summary.innerHTML = upcoming.length
+        ? `<strong>${upcoming.length}</strong> FD${upcoming.length === 1 ? '' : 's'} mature this FY` +
+          ` <span class="text-muted">· Principal ${formatCurrency(principal)} · Expected interest ${formatCurrency(interest)}</span>`
+        : '<span class="text-muted">No active FD maturities remaining this fiscal year.</span>';
 }
 
 function updateUpcomingMaturities(records) {
@@ -3359,10 +3440,18 @@ function populateSettings() {
     if (document.getElementById('darkMode')) {
         document.getElementById('darkMode').checked = settings.darkMode || false;
     }
+
+    if (typeof applyCalendarPreferences === 'function') {
+        applyCalendarPreferences(settings.calendarMode || 'AD', settings.nepaliNumerals === true);
+    }
 }
 
 function saveSettings() {
+    // Preserve calendar preferences and future settings when saving one field.
+    let existingSettings = {};
+    try { existingSettings = JSON.parse(localStorage.getItem('fd_settings') || '{}'); } catch (_) {}
     const settings = {
+        ...existingSettings,
         currencySymbol: document.getElementById('currencySymbol')?.value || 'NRs',
         darkMode: document.getElementById('darkMode')?.checked || false
     };
@@ -3493,7 +3582,7 @@ async function quickAddHolder() {
  */
 function setTodayDate() {
     if (document.getElementById('useTodayDate').checked) {
-        document.getElementById('fdStartDate').value = new Date().toISOString().split('T')[0];
+        document.getElementById('fdStartDate').value = toISOLocalDateString(new Date());
         autoCalculateMaturity();
         saveDraft();
     }
@@ -3514,14 +3603,19 @@ function setDuration(duration, unit) {
  * Auto-calculate maturity date
  */
 function autoCalculateMaturity() {
-    const startDate = document.getElementById('fdStartDate').value;
-    const duration = parseInt(document.getElementById('fdDuration').value);
-    const unit = document.getElementById('fdDurationUnit').value;
+    const startDate = document.getElementById('fdStartDate')?.value;
+    const duration = parseInt(document.getElementById('fdDuration')?.value);
+    const unit = document.getElementById('fdDurationUnit')?.value;
+    const maturityInput = document.getElementById('fdMaturityDate');
+    if (!maturityInput) return;
     
-    if (!startDate || !duration) return;
+    if (!startDate || !duration) {
+        maturityInput.value = '';
+        return;
+    }
     
     const maturityDate = calculateMaturityDate(startDate, duration, unit);
-    document.getElementById('fdMaturityDate').value = maturityDate;
+    maturityInput.value = maturityDate;
 }
 
 /**
@@ -3853,7 +3947,7 @@ async function saveQuickFD(event) {
     const duration = parseInt(document.getElementById('quickDuration').value);
     const unit = document.getElementById('quickUnit').value;
     
-    const startDate = new Date().toISOString().split('T')[0];
+    const startDate = toISOLocalDateString(new Date());
     const maturityDate = calculateMaturityDate(startDate, duration, unit);
     
     const record = {
@@ -3903,7 +3997,7 @@ async function duplicateLastFD() {
     document.getElementById('fdDuration').value = lastRecord.duration;
     document.getElementById('fdDurationUnit').value = lastRecord.durationUnit;
     document.getElementById('fdRate').value = lastRecord.rate;
-    document.getElementById('fdStartDate').value = new Date().toISOString().split('T')[0];
+    document.getElementById('fdStartDate').value = toISOLocalDateString(new Date());
     
     updateInterestPreview();
     autoCalculateMaturity();
@@ -4076,7 +4170,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     
     // Set today's date as default
-    const today = new Date().toISOString().split('T')[0];
+    const today = toISOLocalDateString(new Date());
     if (document.getElementById('fdStartDate')) {
         document.getElementById('fdStartDate').value = today;
     }
@@ -4359,6 +4453,7 @@ async function toggleCalcMode() {
         document.getElementById('existingFDSection').style.display = 'none';
         document.getElementById('manualInputSection').style.display = 'block';
     }
+    if (typeof toggleBSPayoutOptions === 'function') toggleBSPayoutOptions();
 }
 
 /**
@@ -4458,6 +4553,7 @@ async function fillCalcFromFD() {
 function toggleCalcDateRange() {
     const checked = document.getElementById('calcCustomDateRange').checked;
     document.getElementById('calcDateRangeDiv').style.display = checked ? 'block' : 'none';
+    if (typeof toggleBSPayoutOptions === 'function') toggleBSPayoutOptions();
 }
 
 /**
@@ -4476,16 +4572,17 @@ function toggleManualDateRange() {
         const startInput = document.getElementById('calcManualStartDate');
         const endInput = document.getElementById('calcManualEndDate');
         if (!startInput.value) {
-            const today = new Date().toISOString().split('T')[0];
+            const today = toISOLocalDateString(new Date());
             startInput.value = today;
             const tenDaysLater = new Date();
             tenDaysLater.setDate(tenDaysLater.getDate() + 10);
-            endInput.value = tenDaysLater.toISOString().split('T')[0];
+            endInput.value = toISOLocalDateString(tenDaysLater);
         }
     } else {
         durationDiv.style.display = 'none';
         durationInput.style.display = 'block';
     }
+    if (typeof toggleBSPayoutOptions === 'function') toggleBSPayoutOptions();
 }
 
 /**
@@ -4513,6 +4610,8 @@ function calculateDurationFromDates(fromDate, toDate) {
 async function performCalculation() {
     const mode = document.getElementById('calcMode').value;
     let principal, rate, durationValue, unit;
+    let scheduleStartDate = '';
+    let scheduleMaturityDate = '';
     
     // Get values based on mode
     principal = parseFloat(document.getElementById('calcPrincipal').value);
@@ -4588,7 +4687,9 @@ async function performCalculation() {
         unit = document.getElementById('calcUnit').value;
     }
     
-    const frequency = parseInt(document.getElementById('calcFrequency').value);
+    const frequencyValue = document.getElementById('calcFrequency').value;
+    const isBSPayout = frequencyValue === 'bs-monthly' || frequencyValue === 'bs-quarterly';
+    const frequency = isBSPayout ? 4 : parseInt(frequencyValue, 10);
     
     // Special handling for existing FD with custom date range
     if (useDateRange && mode === 'existing') {
@@ -4601,32 +4702,52 @@ async function performCalculation() {
             return;
         }
         
-        // Use the new custom date range calculation function
-        const interest = calculateInterestForCustomDateRange(record, fromDate, toDate, frequency);
-        const maturityAmount = record.amount + calculateInterestForRecord(record); // Full maturity
-        const customMaturityAmount = record.amount + interest; // Maturity at custom end date
-        
-        // Calculate simple interest for comparison (approximate)
+        // Standard compound interest is retained; BS options show payout dates for this range.
+        let payoutSchedule = null;
+        if (isBSPayout) {
+            try {
+                payoutSchedule = FDInterestSchedule.calculateBSPayoutSchedule(
+                    record.amount, record.rate, fromDate, toDate,
+                    frequencyValue === 'bs-monthly' ? 'monthly' : 'quarterly'
+                );
+            } catch (error) {
+                renderBSPayoutSchedule(null);
+                showToast(error.message || 'Could not build the BS payout schedule.', 'error');
+                return;
+            }
+        }
+        const interest = payoutSchedule
+            ? payoutSchedule.interest
+            : calculateInterestForCustomDateRange(record, fromDate, toDate, frequency);
+        const customMaturityAmount = record.amount + interest;
         const days = calculateDurationFromDates(fromDate, toDate);
         const months = (days / 365) * 12;
-        const simpleInterest = calculateSimpleInterest(record.amount, record.rate, months);
+        const simpleInterest = payoutSchedule
+            ? payoutSchedule.interest
+            : calculateSimpleInterest(record.amount, record.rate, months);
         
         // Display results
         document.getElementById('resultPrincipal').textContent = formatCurrency(record.amount);
         document.getElementById('resultRate').textContent = record.rate + '% p.a.';
         document.getElementById('resultDuration').textContent = `${days} Days (Custom Range)`;
-        document.getElementById('resultFrequency').textContent = getFrequencyName(frequency);
+        document.getElementById('resultFrequency').textContent = isBSPayout ? payoutScheduleLabel(frequencyValue) : getFrequencyName(frequency);
+        document.getElementById('resultFrequencyLabel').textContent = isBSPayout ? 'Payout schedule:' : 'Compounding:';
+        document.getElementById('resultDifferenceLabel').textContent = isBSPayout ? 'Difference (scheduled vs simple):' : 'Difference (Compound - Simple):';
         document.getElementById('resultSimple').textContent = formatCurrency(simpleInterest);
         document.getElementById('resultCompound').textContent = formatCurrency(interest);
         document.getElementById('resultMaturity').textContent = formatCurrency(customMaturityAmount);
         document.getElementById('resultDifference').textContent = formatCurrency(interest - simpleInterest);
+        document.getElementById('resultCompoundLabel').textContent = isBSPayout ? 'Scheduled interest for selected period:' : 'Compound Interest:';
+        document.getElementById('resultMaturityLabel').textContent = isBSPayout ? 'Principal + scheduled interest:' : 'Total Maturity Amount:';
+        if (isBSPayout) renderBSPayoutSchedule(payoutSchedule, frequencyValue);
+        else renderBSPayoutSchedule(null);
         
         // Show results
         document.getElementById('calcResults').style.display = 'block';
         document.getElementById('noCalcResults').style.display = 'none';
         
         // Show comparison chart
-        showInterestComparison(record.amount, simpleInterest, interest);
+        showInterestComparison(record.amount, simpleInterest, interest, isBSPayout ? 'Scheduled Payouts' : 'Compound Interest');
 
         // Success message
         showToast('Custom date range calculation completed!', 'success');
@@ -4644,7 +4765,17 @@ async function performCalculation() {
             rate = record.rate;
             durationValue = record.duration;
             unit = record.durationUnit;
+            scheduleStartDate = record.startDate;
+            scheduleMaturityDate = record.maturityDate || calculateMaturityDate(record.startDate, record.duration, record.durationUnit);
         }
+    } else if (mode === 'manual' && !useDateRange) {
+        scheduleStartDate = document.getElementById('calcTermStartDate')?.value || '';
+        if (scheduleStartDate && durationValue) {
+            scheduleMaturityDate = calculateMaturityDate(scheduleStartDate, durationValue, unit);
+        }
+    } else if (mode === 'manual' && useDateRange) {
+        scheduleStartDate = fromDate;
+        scheduleMaturityDate = toDate;
     }
     
     // Validation
@@ -4663,6 +4794,49 @@ async function performCalculation() {
         return;
     }
     
+    if (isBSPayout) {
+        const payoutStart = useDateRange ? fromDate : scheduleStartDate;
+        const payoutEnd = useDateRange ? toDate : scheduleMaturityDate;
+        if (!payoutStart || !payoutEnd) {
+            showToast('Choose a start date and valid duration (or date range) for the BS payout schedule.', 'error');
+            return;
+        }
+        let payoutSchedule;
+        try {
+            payoutSchedule = FDInterestSchedule.calculateBSPayoutSchedule(
+                principal, rate, payoutStart, payoutEnd,
+                frequencyValue === 'bs-monthly' ? 'monthly' : 'quarterly'
+            );
+        } catch (error) {
+            renderBSPayoutSchedule(null);
+            showToast(error.message || 'Could not build the BS payout schedule.', 'error');
+            return;
+        }
+        const interest = payoutSchedule.interest;
+        document.getElementById('resultPrincipal').textContent = formatCurrency(principal);
+        document.getElementById('resultRate').textContent = rate + '% p.a.';
+        document.getElementById('resultDuration').textContent = `${durationValue} ${unit} · ${formatDate(payoutStart)} to ${formatDate(payoutEnd)}`;
+        document.getElementById('resultFrequency').textContent = payoutScheduleLabel(frequencyValue);
+        document.getElementById('resultFrequencyLabel').textContent = 'Payout schedule:';
+        document.getElementById('resultDifferenceLabel').textContent = 'Difference (scheduled vs simple):';
+        document.getElementById('resultSimple').textContent = formatCurrency(interest);
+        document.getElementById('resultCompound').textContent = formatCurrency(interest);
+        document.getElementById('resultMaturity').textContent = formatCurrency(payoutSchedule.totalValue);
+        document.getElementById('resultDifference').textContent = formatCurrency(0);
+        document.getElementById('resultCompoundLabel').textContent = 'Scheduled interest payouts (not reinvested):';
+        document.getElementById('resultMaturityLabel').textContent = 'Principal + all scheduled interest:';
+        renderBSPayoutSchedule(payoutSchedule, frequencyValue);
+        document.getElementById('calcResults').style.display = 'block';
+        document.getElementById('noCalcResults').style.display = 'none';
+        showInterestComparison(principal, interest, interest, 'Scheduled Payouts');
+        showToast('BS payout schedule calculated for the selected FD period.', 'success');
+        return;
+    }
+
+    renderBSPayoutSchedule(null);
+    document.getElementById('resultCompoundLabel').textContent = 'Compound Interest:';
+    document.getElementById('resultMaturityLabel').textContent = 'Total Maturity Amount:';
+
     // Calculate in months
     let months;
     if (unit === 'Days') {
@@ -4684,8 +4858,12 @@ async function performCalculation() {
     document.getElementById('resultRate').textContent = rate + '% p.a.';
     document.getElementById('resultDuration').textContent = `${durationValue} ${unit}`;
     document.getElementById('resultFrequency').textContent = getFrequencyName(frequency);
+    document.getElementById('resultFrequencyLabel').textContent = 'Compounding:';
+    document.getElementById('resultDifferenceLabel').textContent = 'Difference (Compound - Simple):';
     document.getElementById('resultSimple').textContent = formatCurrency(simpleInterest);
     document.getElementById('resultCompound').textContent = formatCurrency(compoundInterest);
+    document.getElementById('resultCompoundLabel').textContent = 'Compound Interest:';
+    document.getElementById('resultMaturityLabel').textContent = 'Total Maturity Amount:';
     document.getElementById('resultMaturity').textContent = formatCurrency(maturityAmount);
     document.getElementById('resultDifference').textContent = formatCurrency(difference);
     
@@ -4703,7 +4881,7 @@ async function performCalculation() {
 /**
  * Show interest comparison chart (FIXED)
  */
-function showInterestComparison(principal, simpleInterest, compoundInterest) {
+function showInterestComparison(principal, simpleInterest, compoundInterest, compoundLabel = 'Compound Interest') {
     const comparisonCard = document.getElementById('comparisonCard');
     const canvas = document.getElementById('interestComparisonChart');
     
@@ -4723,7 +4901,7 @@ function showInterestComparison(principal, simpleInterest, compoundInterest) {
     window.interestComparisonChart = new Chart(ctx, {
         type: 'bar',
         data: {
-            labels: ['Principal', 'Simple Interest', 'Compound Interest'],
+            labels: ['Principal', 'Simple Interest', compoundLabel],
             datasets: [{
                 label: 'Amount (NRs)',
                 data: [principal, simpleInterest, compoundInterest],
@@ -4815,7 +4993,7 @@ function printCalculation() {
         <body>
             <h2>FD Manager Pro - Nepal Edition</h2>
             <h3>Interest Calculation Report</h3>
-            <p><strong>Generated on:</strong> ${new Date().toLocaleString()}</p>
+            <p><strong>Generated on:</strong> ${formatDateTime(new Date())}</p>
             
             <table>
                 <tr><th>Description</th><th>Value</th></tr>
